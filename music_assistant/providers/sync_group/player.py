@@ -1197,13 +1197,15 @@ class SyncGroupPlayer(PlayerProtocol):
 
     def _remove_incompatible_members(self, leader: Player) -> None:
         """Check the tracked members against the settled leader before forming the group."""
-        if not leader.can_group_with or all(
+        if all(
             member_id == leader.player_id or member_id in leader.can_group_with
             for member_id in self._attr_group_members
         ):
             return
         # A former leader may already have released its members while the debounced
         # update of the other players' grouping options is still pending.
+        if not any(protocol.can_group_with for protocol in leader.attached_protocols.values()):
+            return
         leader.refresh_state()
         if not leader.can_group_with:
             return
