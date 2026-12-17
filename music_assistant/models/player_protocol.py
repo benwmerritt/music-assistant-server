@@ -1470,6 +1470,14 @@ class PlayerProtocol(ABC):
         """
         raise NotImplementedError("poll needs to be implemented when needs_poll is True")
 
+    async def refresh_playback_state(self) -> None:  # noqa: B027
+        """
+        Refresh the reported playback state before an idle sync group lets its members go.
+
+        Protocols that can miss a playback event can read the device here and publish the
+        result before returning. The default keeps the state already reported.
+        """
+
     async def refresh_volume(self) -> None:  # noqa: B027
         """
         Read the level and mute of the device afresh, before another protocol acts on them.

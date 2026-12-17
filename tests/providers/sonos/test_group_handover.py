@@ -1157,6 +1157,83 @@ def _real_sync_group(home: _Household, *members: str, dynamic: bool = True) -> S
     return group
 
 
+@pytest.mark.parametrize("subscribed", [False, True])
+async def test_idle_grace_recovers_native_playback_without_a_playing_event(
+    home: _Household, subscribed: bool
+) -> None:
+    """A coordinator that plays without reporting it keeps its queue and its followers."""
+    speaker = home.kitchen
+    native = speaker.group_controller
+    native._playback_status_data = cast("Any", dict(IDLE))
+    if not subscribed:
+        native.cleanup()
+    speaker.on_player_event(None)
+    group = _real_sync_group(home, KITCHEN, STUDY, BATHROOM)
+    assert (group.playback_state, speaker.playback_state) == (
+        PlaybackState.IDLE,
+        PlaybackState.IDLE,
+    )
+    api = home.apis[KITCHEN]
+    api.playback.get_playback_status.return_value = dict(PLAYING)
+    api.playback_metadata.get_metadata_status.return_value = _metadata(QUEUE_ID, "track0")
+
+    await group._idle_grace_runner()
+
+    assert group.sync_leader is speaker.player
+    assert group.playback_state == speaker.playback_state == PlaybackState.PLAYING
+    assert native.playback_state == PLAYING["playbackState"]
+    assert home.serving(QUEUE_ID) is speaker
+    assert home.commands(KITCHEN) == []
+    if subscribed:
+        api.groups.get_groups.assert_not_awaited()
+    else:
+        await _until(lambda: native.is_subscribed)
+        api.playback.subscribe.assert_awaited_once()
+        callback = api.playback.subscribe.call_args.args[1]
+        callback(dict(IDLE))
+        await _until(lambda: group.playback_state == PlaybackState.IDLE)
+
+
+async def test_a_late_status_reply_does_not_replace_a_newer_sonos_event(home: _Household) -> None:
+    """Playback that resumed during a read wins over its idle answer."""
+    speaker = home.kitchen
+    native = speaker.group_controller
+    native._playback_status_data = cast("Any", dict(IDLE))
+    speaker.on_player_event(None)
+
+    async def _resume(_group_id: str) -> dict[str, Any]:
+        native._handle_playback_status_update(cast("Any", dict(PLAYING)))
+        return dict(IDLE)
+
+    home.apis[KITCHEN].playback.get_playback_status.side_effect = _resume
+    await speaker.refresh_playback_state()
+
+    assert speaker.playback_state == PlaybackState.PLAYING
+    assert native.playback_state == PLAYING["playbackState"]
+
+
+async def test_an_unanswered_status_read_keeps_the_group_while_its_queue_streams(
+    home: _Household,
+) -> None:
+    """An open stream defers teardown when the connected coordinator does not answer."""
+    speaker = home.kitchen
+    speaker.group_controller._playback_status_data = cast("Any", dict(IDLE))
+    speaker.on_player_event(None)
+    group = _real_sync_group(home, KITCHEN, STUDY, BATHROOM)
+    mass = cast("MagicMock", group.mass)
+    mass.player_queues.queue_data_or_none.return_value = MagicMock(session_id="session")
+    mass.streams.requested_item_ids.return_value = {"track0"}
+    home.apis[KITCHEN].playback.get_playback_status.side_effect = CommandTimeout("playback", 2)
+
+    await group._idle_grace_runner()
+
+    assert group.sync_leader is speaker.player
+    assert group.playback_state == PlaybackState.IDLE
+    cast("MagicMock", group._schedule_idle_grace_timer).assert_called_once()
+    mass.players._handle_set_members.assert_not_awaited()
+    mass.players.schedule_active_output_protocol_clear.assert_not_called()
+
+
 async def _regroup(home: _Household, *groups: tuple[str, str, list[str]]) -> None:
     """
     Let the speakers report a grouping that was made in the Sonos app.

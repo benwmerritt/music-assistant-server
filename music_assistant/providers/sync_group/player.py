@@ -1126,26 +1126,7 @@ class SyncGroupPlayer(PlayerProtocol):
                     # the group was dissolved or re-led while we waited —
                     # this form attempt is stale, abort
                     return None
-            # The leader is settled now, so its compatibility list is meaningful: drop the
-            # members it can not play in sync with (e.g. one that joined while the leader
-            # was still slaved and set_members had nothing to validate against). A leader
-            # that still reports an empty list tells us nothing, so leave the members be.
-            # The list only holds available players, so an offline member is missing from
-            # it for that reason alone and stays in the group until it is back.
-            if leader.can_group_with:
-                for member_id in list(self._attr_group_members):
-                    if member_id == leader.player_id or member_id in leader.can_group_with:
-                        continue
-                    member = self.mass.players.get_player(member_id)
-                    if member is None or not _is_online(member):
-                        continue
-                    self.logger.warning(
-                        "Removing %s from group %s: it can not be grouped with %s",
-                        member_id,
-                        self.display_name,
-                        leader.name,
-                    )
-                    self._attr_group_members.remove(member_id)
+            self._remove_incompatible_members(leader)
             handed_over = await self._take_over_from_other_groups()
             if self.sync_leader is not leader:
                 # the group was dissolved or re-led while another group let go of its players
@@ -1213,6 +1194,37 @@ class SyncGroupPlayer(PlayerProtocol):
                         await self._dissolve_syncgroup()
                     raise
             return None
+
+    def _remove_incompatible_members(self, leader: Player) -> None:
+        """Check the tracked members against the settled leader before forming the group."""
+        if not leader.can_group_with or all(
+            member_id == leader.player_id or member_id in leader.can_group_with
+            for member_id in self._attr_group_members
+        ):
+            return
+        # A former leader may already have released its members while the debounced
+        # update of the other players' grouping options is still pending.
+        leader.refresh_state()
+        if not leader.can_group_with:
+            return
+        for member_id in list(self._attr_group_members):
+            if member_id == leader.player_id or member_id in leader.can_group_with:
+                continue
+            member = self.mass.players.get_player(member_id)
+            if member is None or not _is_online(member):
+                continue
+            if member.group_members and member.playback_state in (
+                PlaybackState.PLAYING,
+                PlaybackState.PAUSED,
+            ):
+                continue
+            self.logger.warning(
+                "Removing %s from group %s: it can not be grouped with %s",
+                member_id,
+                self.display_name,
+                leader.name,
+            )
+            self._attr_group_members.remove(member_id)
 
     @asynccontextmanager
     async def _await_leader_playback(self) -> AsyncIterator[None]:
@@ -2421,17 +2433,35 @@ class SyncGroupPlayer(PlayerProtocol):
             # re-check state at fire time — playback may have resumed, the user
             # may have powered the group on, or another path may have dissolved
             # us already. Any of these means we should not dissolve here.
-            if self.sync_leader is None:
+            leader = self.sync_leader
+            if leader is None or not self._idle_with(leader):
                 return
-            if self._attr_powered is True:
-                return
-            if self.sync_leader.playback_state != PlaybackState.IDLE:
+            if session := self._active_session_protocol():
+                await session.refresh_playback_state()
+                if not self._idle_with(leader) or self._active_session_protocol() is not session:
+                    return
+            queue_id = self.mass.player_queues.queue_id_for(self._group_player.player_id)
+            if (
+                (queue_data := self.mass.player_queues.queue_data_or_none(queue_id))
+                and queue_data.session_id
+                and self.mass.streams.requested_item_ids(queue_id, queue_data.session_id)
+            ):
+                self._schedule_idle_grace_timer()
                 return
             self.logger.info(
                 "Idle-grace expired for syncgroup %s, dissolving",
                 self.display_name,
             )
             await self._dissolve_syncgroup()
+
+    def _idle_with(self, leader: Player) -> bool:
+        """Return whether the same unpinned session is still idle."""
+        return (
+            self.sync_leader is leader
+            and self._attr_powered is not True
+            and self._idle_grace_task is None
+            and leader.playback_state == PlaybackState.IDLE
+        )
 
     @property
     def _playback_recently_started(self) -> bool:

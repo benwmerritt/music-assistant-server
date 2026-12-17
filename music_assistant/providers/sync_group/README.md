@@ -119,7 +119,7 @@ Players can only be grouped if they support the same sync protocol. This is enfo
 
 1. **First member added**: The first member that lists players to group with becomes the reference
 2. **Subsequent members**: Are added when the reference and the member can group, which is when either of the two lists the other. `can_group_with` holds what a player can take as a member right now: it leaves out a player that leads a playing group, and a player that follows another one lists nothing, so its sync leader's list stands in for it
-3. **Incompatible players**: Silently skipped during group formation
+3. **Incompatible players** are removed during group formation. Before removing a member, the group refreshes the leader’s list because a player that just stopped leading another group can still be missing from it. Offline members and players still leading playback stay on the member list.
 
 ### Compatible Protocol Examples
 
@@ -261,6 +261,13 @@ stop it: the group reports `stops_on_pause` from the protocol of its session.
    │
 3. The group dissolves, unless Fake power control keeps it powered
 ```
+
+When playback ends on its own, an unpinned group waits ten seconds before releasing its
+members. A start that the leader has not confirmed after five seconds gets the same grace
+period. At expiry the active protocol can refresh playback first. Sonos reads the coordinator's
+status and asks for the current groups if its subscription is missing. If the leader still
+reports idle while the group's current queue session has an open stream request, the group
+checks again after another grace period. An explicit stop still takes effect immediately.
 
 ### Powering Off
 
