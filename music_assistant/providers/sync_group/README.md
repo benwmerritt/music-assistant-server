@@ -119,7 +119,7 @@ Players can only be grouped if they support the same sync protocol. This is enfo
 
 1. **First member added**: The first member that lists players to group with becomes the reference
 2. **Subsequent members**: Are added when the reference and the member can group, which is when either of the two lists the other. `can_group_with` holds what a player can take as a member right now: it leaves out a player that leads a playing group, and a player that follows another one lists nothing, so its sync leader's list stands in for it
-3. **Incompatible players**: Silently skipped during group formation
+3. **Incompatible players** are removed during group formation. Before removing a member, the group refreshes the leader’s list because a player that just stopped leading another group can still be missing from it. Offline members and players still leading playback stay on the member list.
 
 ### Compatible Protocol Examples
 
@@ -230,8 +230,10 @@ group forms. A dynamic group drops it as a member, as one that left by itself (s
 Leaves Outside Music Assistant). A static group leaves it out until the group forms again, also
 once it stopped playing that input.
 
-A group that forms with the leader of another group's session as a member (or as its own
-leader) takes those players from the other group. A dynamic group that still has players left
+A group that forms with another group's leader as a follower waits up to five seconds for
+that player to release its followers. If it still leads playing or paused speakers, its
+group keeps the session. Once it can join, or if it leads both groups, the new group takes
+those players from the other group. A dynamic group that still has players left
 removes the taken ones and plays on with a new leader, as when a user removes them. Any other
 group goes idle, and stopping it leaves this group be.
 
@@ -261,6 +263,14 @@ stop it: the group reports `stops_on_pause` from the protocol of its session.
    │
 3. The group dissolves, unless Fake power control keeps it powered
 ```
+
+When playback ends on its own, an unpinned group waits ten seconds before releasing its
+members. A start that the leader has not confirmed after five seconds gets the same grace
+period. At expiry the active protocol can refresh playback first. Sonos reads the coordinator's
+status and asks for the current groups if its subscription is missing. An idle reply from
+the current coordinator allows the group to dissolve even if a stream request remains open.
+Without that confirmation, an open request for the current queue session buys another grace
+period. An explicit stop still takes effect immediately.
 
 ### Powering Off
 

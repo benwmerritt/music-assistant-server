@@ -49,6 +49,7 @@ from music_assistant.controllers.player_queues.state import PlayerQueueData
 from music_assistant.controllers.players import PlayerController
 from music_assistant.controllers.players import locks as players_locks
 from music_assistant.controllers.players.constants import PlayerLockPurpose
+from music_assistant.controllers.streams.queue_stream_requests import QueueStreamRequests
 from music_assistant.mass import MusicAssistant
 from music_assistant.models.player import Player
 from music_assistant.models.player_protocol import PlayerProtocol
@@ -2846,6 +2847,9 @@ class TestAnotherGroupTakesTheLeader:
         dog.sync_leader = front
         dog._update_attributes()
         new_leader = mass.players.get_player(new_leader_id)
+        if new_leader is not front:
+            front.state.group_members = UniqueList()
+            new_leader.state.can_group_with = {"front", "middle"}
 
         with (
             patch.object(SyncGroupPlayer, "update_state"),
@@ -3789,6 +3793,7 @@ class TestIdleGraceDissolveLocking:
         sgp.sync_leader = leader
         sgp._attr_group_members = ["leader", "m2"]
         sgp._attr_powered = None  # no pin, so the grace dissolve applies
+        mass.player_queues.queue_data_or_none.return_value = None
         # run scheduled coroutines for real so the grace runner actually fires
         _run_scheduled_tasks(mass)
         return sgp, leader
@@ -3820,6 +3825,56 @@ class TestIdleGraceDissolveLocking:
         command = asyncio.create_task(_group_command())
         await leader_command_started.wait()
         return command, release_leader_command
+
+    async def test_only_an_open_request_in_the_current_session_defers_idle_teardown(self) -> None:
+        """An open stream buys another check, and the group dissolves once the request ends."""
+        mass = _make_mock_mass()
+        sgp, leader = self._setup_group(mass)
+        queue_id = _group_id(sgp)
+        mass.player_queues.queue_data_or_none.return_value = MagicMock(session_id="current")
+        requests = QueueStreamRequests(mass.streams)
+        mass.streams.requested_item_ids = requests.requested_item_ids
+        request = MagicMock(method="GET")
+        request.get.return_value = "track"
+        requests.register_open_stream(queue_id, ("current", request))
+        requests.register_open_stream(queue_id, ("previous", request))
+        requests.register_open_stream("other", ("current", request))
+
+        with (
+            patch("music_assistant.providers.sync_group.player.IDLE_GRACE_SECONDS", 0),
+            patch.object(sgp, "update_state"),
+        ):
+            await sgp._idle_grace_runner()
+            assert sgp.is_active_session
+            mass.players._handle_set_members.assert_not_awaited()
+            mass.players.schedule_active_output_protocol_clear.assert_not_called()
+            requests.unregister_open_stream(queue_id, ("current", request))
+            retry = sgp._idle_grace_task
+            assert retry is not None
+            await retry
+
+        assert sgp.sync_leader is None
+        mass.players._handle_set_members.assert_awaited_once_with(
+            leader, player_ids_to_remove=["m2"]
+        )
+
+    async def test_a_replacement_leader_is_not_dissolved_by_the_old_status_read(self) -> None:
+        """A handover during the playback check leaves the new leader in charge."""
+        mass = _make_mock_mass()
+        sgp, leader = self._setup_group(mass)
+        replacement = mass.players.get_player("m2")
+
+        async def _hand_over() -> None:
+            sgp.sync_leader = replacement
+
+        with (
+            patch("music_assistant.providers.sync_group.player.IDLE_GRACE_SECONDS", 0),
+            patch.object(_protocol(leader, "wiim"), "refresh_playback_state", _hand_over),
+        ):
+            await sgp._idle_grace_runner()
+
+        assert sgp.sync_leader is replacement
+        mass.players.schedule_active_output_protocol_clear.assert_not_called()
 
     async def test_dissolve_runs_under_the_group_lock(self) -> None:
         """The runner takes the group's lock first and the leader's lock from under it."""
@@ -3990,6 +4045,86 @@ class TestFormWaitsForLeaderUnsynced:
 class TestFormReconcilesIncompatibleMembers:
     """The form checks the tracked members against the settled leader."""
 
+    @pytest.mark.parametrize("dynamic", [False, True])
+    @pytest.mark.parametrize("others", [[], ["second", "third"]])
+    @pytest.mark.parametrize("release_during_form", [False, True])
+    async def test_form_after_airplay_release_uses_current_grouping_options(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        dynamic: bool,
+        others: list[str],
+        release_during_form: bool,
+    ) -> None:
+        """A Sonos member that just led AirPlay rejoins before the provider update runs."""
+        players = _real_controller(monkeypatch)
+        mass = cast("MagicMock", players.mass)
+        members = ["leader", *others, "former"]
+        sgp = _make_sync_group(mass, dynamic=dynamic, members=members)
+        leader = _make_member(mass, "leader")
+        for member_id in others:
+            _make_member(mass, member_id)
+        former = _make_member(mass, "former", audio=["airplay"], active_output="airplay")
+        _make_member(mass, "speaker", None, audio=["airplay"])
+        airplay = _protocol(former, "airplay")
+        airplay._attr_group_members = ["airplay_former", "airplay_speaker"]
+        airplay._attr_playback_state = PlaybackState.PLAYING
+        former.refresh_state()
+        _protocol(leader, "sonos")._attr_can_group_with = {f"sonos_{x}" for x in members[1:]}
+        leader.refresh_state()
+        assert leader.can_group_with == set(others)
+
+        def _release() -> None:
+            airplay._attr_group_members = []
+            airplay._attr_playback_state = PlaybackState.IDLE
+            former.set_active_output_protocol(None)
+            assert not former.group_members
+            assert "former" not in leader.can_group_with
+
+        if release_during_form:
+            asyncio.get_running_loop().call_soon(_release)
+        else:
+            _release()
+        sgp._attr_group_members = list(members)
+        sgp.sync_leader = leader
+        await sgp._form_syncgroup()
+
+        assert sgp._attr_group_members == members
+        assert set(_protocol(leader, "sonos").group_members) == {f"sonos_{x}" for x in members}
+
+    @pytest.mark.parametrize("state", [PlaybackState.PLAYING, PlaybackState.PAUSED])
+    async def test_a_leader_that_cannot_join_keeps_its_group(
+        self, monkeypatch: pytest.MonkeyPatch, state: PlaybackState
+    ) -> None:
+        """A rejected member keeps its session while the other speakers form their group."""
+        players = _real_controller(monkeypatch)
+        mass = cast("MagicMock", players.mass)
+        owner = _make_sync_group(mass, "syncgroup_owner", dynamic=False, members=["busy", "other"])
+        group = _make_sync_group(mass, members=["leader", "second", "busy"])
+        leader = _make_member(mass, "leader")
+        _make_member(mass, "second")
+        busy = _make_member(mass, "busy")
+        _make_member(mass, "other")
+        native = _protocol(busy, "sonos")
+        native._attr_group_members = ["sonos_busy", "sonos_other"]
+        native._attr_playback_state = state
+        busy.refresh_state()
+        owner.sync_leader = busy
+        owner._attr_group_members = ["busy", "other"]
+        owner._update_attributes()
+        _protocol(leader, "sonos")._attr_can_group_with = {"sonos_second", "sonos_busy"}
+        leader.refresh_state()
+        assert leader.can_group_with == {"second"}
+        group._attr_group_members = ["leader", "second", "busy"]
+        group.sync_leader = leader
+
+        await group._form_syncgroup()
+
+        assert owner.sync_leader is busy
+        assert owner.playback_state == state
+        assert native.group_members == ["sonos_busy", "sonos_other"]
+        assert group._attr_group_members == ["leader", "second", "busy"]
+        assert set(_protocol(leader, "sonos").group_members) == {"sonos_leader", "sonos_second"}
+
     async def test_form_drops_member_leader_cannot_group_with(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -3998,9 +4133,10 @@ class TestFormReconcilesIncompatibleMembers:
         sgp = _make_sync_group(mass)
         sgp.logger = logging.getLogger("test.sync_group")
         leader = _make_member(mass, "leader")
-        leader.state.can_group_with = {"m2"}
         _make_member(mass, "m2")
         _make_member(mass, "x", None, audio=["airplay"])
+        _protocol(leader, "sonos")._attr_can_group_with = {"sonos_m2"}
+        leader.refresh_state()
         sgp.sync_leader = leader
         sgp._attr_group_members = ["leader", "m2", "x"]
 

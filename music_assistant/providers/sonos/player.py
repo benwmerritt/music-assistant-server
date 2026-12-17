@@ -764,6 +764,49 @@ class SonosPlayer(PlayerProtocol):
         elif polled := [option for option in self._offered_options if option.polled]:
             await self._update_options(polled)
 
+    async def refresh_playback_state(self) -> PlaybackState | None:
+        """Read the coordinator's playback status before its group is dissolved."""
+        if not self.connected or self._stepping_out or not self.client.player.is_coordinator:
+            return None
+        group = self.group_controller
+        if not group.is_subscribed:
+            # A groups reply makes aiosonos resume setup of an unsubscribed local group.
+            await self._refresh_groups()
+            if (
+                not self.connected
+                or self.client.player.group is not group
+                or not self.client.player.is_coordinator
+            ):
+                return None
+        session_id = group.active_session_id
+        last_update = group._playback_status_last_updated
+        try:
+            async with asyncio.timeout(GROUPS_REFRESH_TIMEOUT):
+                status = await self.client.api.playback.get_playback_status(group.id)
+        except asyncio.CancelledError:
+            if (task := asyncio.current_task()) is not None and task.cancelling():
+                raise
+            return None
+        except (SonosException, ClientError, OSError, TimeoutError) as err:
+            self.logger.debug("Could not refresh playback of %s: %s", self.name, err)
+            return None
+        if (
+            self.connected
+            and not self._stepping_out
+            and self.client.player.group is group
+            and self.client.player.is_coordinator
+            and group.active_session_id == session_id
+        ):
+            current = group._playback_status_last_updated == last_update
+            if current:
+                group._handle_playback_status_update(status)
+            # aiosonos schedules subscribers for the next loop turn. The idle check needs
+            # the latest status, including the speaker's pause semantics, before it returns.
+            self.on_player_event(None)
+            if current:
+                return PLAYBACK_STATE_MAP.get(status["playbackState"])
+        return None
+
     async def on_config_updated(self) -> None:
         """Handle a (changed) player config: the device settings may be offered or not."""
         if self.connected:
