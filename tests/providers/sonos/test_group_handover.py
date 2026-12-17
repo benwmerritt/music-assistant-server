@@ -1206,10 +1206,31 @@ async def test_a_late_status_reply_does_not_replace_a_newer_sonos_event(home: _H
         return dict(IDLE)
 
     home.apis[KITCHEN].playback.get_playback_status.side_effect = _resume
-    await speaker.refresh_playback_state()
+    assert await speaker.refresh_playback_state() is None
 
     assert speaker.playback_state == PlaybackState.PLAYING
     assert native.playback_state == PLAYING["playbackState"]
+
+
+async def test_confirmed_idle_releases_the_group_even_with_an_open_request(
+    home: _Household,
+) -> None:
+    """A request that outlives playback cannot hold a confirmed idle coordinator."""
+    speaker = home.kitchen
+    speaker.group_controller._playback_status_data = cast("Any", dict(IDLE))
+    speaker.on_player_event(None)
+    group = _real_sync_group(home, KITCHEN, STUDY, BATHROOM)
+    mass = cast("MagicMock", group.mass)
+    mass.player_queues.queue_data_or_none.return_value = MagicMock(session_id="session")
+    mass.streams.requested_item_ids.return_value = {"track0"}
+    home.apis[KITCHEN].playback.get_playback_status.return_value = dict(IDLE)
+
+    await group._idle_grace_runner()
+
+    assert group.sync_leader is None
+    cast("MagicMock", group._schedule_idle_grace_timer).assert_not_called()
+    mass.players._handle_set_members.assert_awaited_once()
+    mass.players.schedule_active_output_protocol_clear.assert_called_once_with(speaker.player)
 
 
 async def test_an_unanswered_status_read_keeps_the_group_while_its_queue_streams(

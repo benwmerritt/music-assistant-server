@@ -230,8 +230,10 @@ group forms. A dynamic group drops it as a member, as one that left by itself (s
 Leaves Outside Music Assistant). A static group leaves it out until the group forms again, also
 once it stopped playing that input.
 
-A group that forms with the leader of another group's session as a member (or as its own
-leader) takes those players from the other group. A dynamic group that still has players left
+A group that forms with another group's leader as a follower waits up to five seconds for
+that player to release its followers. If it still leads playing or paused speakers, its
+group keeps the session. Once it can join, or if it leads both groups, the new group takes
+those players from the other group. A dynamic group that still has players left
 removes the taken ones and plays on with a new leader, as when a user removes them. Any other
 group goes idle, and stopping it leaves this group be.
 
@@ -265,9 +267,10 @@ stop it: the group reports `stops_on_pause` from the protocol of its session.
 When playback ends on its own, an unpinned group waits ten seconds before releasing its
 members. A start that the leader has not confirmed after five seconds gets the same grace
 period. At expiry the active protocol can refresh playback first. Sonos reads the coordinator's
-status and asks for the current groups if its subscription is missing. If the leader still
-reports idle while the group's current queue session has an open stream request, the group
-checks again after another grace period. An explicit stop still takes effect immediately.
+status and asks for the current groups if its subscription is missing. An idle reply from
+the current coordinator allows the group to dissolve even if a stream request remains open.
+Without that confirmation, an open request for the current queue session buys another grace
+period. An explicit stop still takes effect immediately.
 
 ### Powering Off
 

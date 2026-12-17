@@ -2847,6 +2847,9 @@ class TestAnotherGroupTakesTheLeader:
         dog.sync_leader = front
         dog._update_attributes()
         new_leader = mass.players.get_player(new_leader_id)
+        if new_leader is not front:
+            front.state.group_members = UniqueList()
+            new_leader.state.can_group_with = {"front", "middle"}
 
         with (
             patch.object(SyncGroupPlayer, "update_state"),
@@ -4044,8 +4047,13 @@ class TestFormReconcilesIncompatibleMembers:
 
     @pytest.mark.parametrize("dynamic", [False, True])
     @pytest.mark.parametrize("others", [[], ["second", "third"]])
+    @pytest.mark.parametrize("release_during_form", [False, True])
     async def test_form_after_airplay_release_uses_current_grouping_options(
-        self, monkeypatch: pytest.MonkeyPatch, dynamic: bool, others: list[str]
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        dynamic: bool,
+        others: list[str],
+        release_during_form: bool,
     ) -> None:
         """A Sonos member that just led AirPlay rejoins before the provider update runs."""
         players = _real_controller(monkeypatch)
@@ -4065,17 +4073,57 @@ class TestFormReconcilesIncompatibleMembers:
         leader.refresh_state()
         assert leader.can_group_with == set(others)
 
-        airplay._attr_group_members = []
-        airplay._attr_playback_state = PlaybackState.IDLE
-        former.set_active_output_protocol(None)
-        assert not former.group_members
-        assert "former" not in leader.can_group_with
+        def _release() -> None:
+            airplay._attr_group_members = []
+            airplay._attr_playback_state = PlaybackState.IDLE
+            former.set_active_output_protocol(None)
+            assert not former.group_members
+            assert "former" not in leader.can_group_with
+
+        if release_during_form:
+            asyncio.get_running_loop().call_soon(_release)
+        else:
+            _release()
         sgp._attr_group_members = list(members)
         sgp.sync_leader = leader
         await sgp._form_syncgroup()
 
         assert sgp._attr_group_members == members
         assert set(_protocol(leader, "sonos").group_members) == {f"sonos_{x}" for x in members}
+
+    @pytest.mark.parametrize("state", [PlaybackState.PLAYING, PlaybackState.PAUSED])
+    async def test_a_leader_that_cannot_join_keeps_its_group(
+        self, monkeypatch: pytest.MonkeyPatch, state: PlaybackState
+    ) -> None:
+        """A rejected member keeps its session while the other speakers form their group."""
+        players = _real_controller(monkeypatch)
+        mass = cast("MagicMock", players.mass)
+        owner = _make_sync_group(mass, "syncgroup_owner", dynamic=False, members=["busy", "other"])
+        group = _make_sync_group(mass, members=["leader", "second", "busy"])
+        leader = _make_member(mass, "leader")
+        _make_member(mass, "second")
+        busy = _make_member(mass, "busy")
+        _make_member(mass, "other")
+        native = _protocol(busy, "sonos")
+        native._attr_group_members = ["sonos_busy", "sonos_other"]
+        native._attr_playback_state = state
+        busy.refresh_state()
+        owner.sync_leader = busy
+        owner._attr_group_members = ["busy", "other"]
+        owner._update_attributes()
+        _protocol(leader, "sonos")._attr_can_group_with = {"sonos_second", "sonos_busy"}
+        leader.refresh_state()
+        assert leader.can_group_with == {"second"}
+        group._attr_group_members = ["leader", "second", "busy"]
+        group.sync_leader = leader
+
+        await group._form_syncgroup()
+
+        assert owner.sync_leader is busy
+        assert owner.playback_state == state
+        assert native.group_members == ["sonos_busy", "sonos_other"]
+        assert group._attr_group_members == ["leader", "second", "busy"]
+        assert set(_protocol(leader, "sonos").group_members) == {"sonos_leader", "sonos_second"}
 
     async def test_form_drops_member_leader_cannot_group_with(
         self, caplog: pytest.LogCaptureFixture
