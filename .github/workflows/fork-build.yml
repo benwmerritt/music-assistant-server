@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: benwmerritt/music-assistant-frontend
-          ref: ${{ matrix.target == 'server' && env.SERVER_UI || 'fcdc207e28ab8d0920498fde899325b61a2eef91' }}
+          ref: ${{ matrix.target == 'server' && env.SERVER_UI || '8a6565128b59ca8fc32005d065c7db9c4cb58918' }}
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -46,7 +46,7 @@ jobs:
       - name: Test and package the frontend
         env:
           NODE_OPTIONS: --max_old_space_size=6144
-          VERSION: ${{ matrix.target == 'server' && env.SERVER_UI_VERSION || '2.17.297.post5' }}
+          VERSION: ${{ matrix.target == 'server' && env.SERVER_UI_VERSION || '2.17.297.post6' }}
         run: |
           pnpm install --frozen-lockfile
           pnpm test:run tests/components/ShowDashboardButton.test.ts tests/views/PartyDashboardView.test.ts
