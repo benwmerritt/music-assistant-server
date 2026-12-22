@@ -8,6 +8,7 @@ as a device reports while it is called.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import replace
@@ -95,7 +96,7 @@ class _Devices:
         self.world = world
         self.calls: list[tuple[Any, ...]] = []
         self.during: dict[tuple[str, str], Callable[[], None]] = {}
-        self.failing: dict[tuple[str, str], Exception] = {}
+        self.failing: dict[tuple[str, str], BaseException] = {}
         self.logger = MagicMock()
         self.translation_owner = "players"
         self.protocol_objects: dict[str, _Protocol] = {}
@@ -274,6 +275,79 @@ async def test_the_outputs_of_the_leaving_members_are_read_after_the_join_call()
     devices.during["set_members", "airplay_s"] = devices.change("w", active_output="native")
     await _join(devices, "s", None, ("w",))
     assert devices.calls == [_leaves("airplay_s", "airplay_w")]
+
+
+@pytest.mark.parametrize("accepted", [False, True], ids=["refused", "accepted"])
+async def test_a_failed_join_restores_the_outputs_of_the_members_it_did_not_take(
+    accepted: bool,
+) -> None:
+    """
+    A join call that fails gives a member it did not take its active output back.
+
+    A member the protocol group reports anyway keeps the new output, and so does a member
+    whose output moved on while the call ran.
+    """
+    world = _World()
+    _mixed(world)
+    world.players["b"] = replace(world.players["b"], active_output="native")
+    devices = _Devices(world)
+
+    def _report() -> None:
+        devices.set_output("w", "native")
+        if accepted:
+            world.protocols["airplay_s"] = replace(
+                world.protocols["airplay_s"], group_members=("airplay_s", "airplay_b")
+            )
+
+    devices.during["set_members", "airplay_s"] = _report
+    devices.failing["set_members", "airplay_s"] = PlayerCommandFailed("failed")
+    with pytest.raises(PlayerCommandFailed, match="failed"):
+        await _join(devices, "s", ("b", "w"))
+
+    assert world.players["w"].active_output == "native"
+    assert world.players["b"].active_output == ("airplay_b" if accepted else "native")
+
+
+async def test_a_join_cancelled_while_a_member_moves_restores_only_the_outputs_it_moved() -> None:
+    """
+    A join cancelled while a member's output moves gives back only the outputs that moved.
+
+    Another change points that member at the protocol meanwhile, and it keeps that output.
+    """
+    world = _World()
+    _mixed(world)
+    world.players["w"] = replace(world.players["w"], active_output="native")
+    devices = _Devices(world)
+    devices.during["set_output", "b"] = lambda: devices.set_output("b", "airplay_b")
+    devices.failing["set_output", "b"] = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await _join(devices, "s", ("b", "w"))
+
+    assert _device_calls(devices) == [
+        ("set_output", "w", "airplay_w"),
+        ("set_output", "b", "airplay_b"),
+        ("clear_output", "w"),
+    ]
+    assert world.players["w"].active_output == "native"
+    assert world.players["b"].active_output == "airplay_b"
+
+
+async def test_a_join_whose_outputs_can_not_be_restored_still_ends_as_the_join_did() -> None:
+    """A cancelled join whose members' outputs can not be read back stays cancelled."""
+    world = _World()
+    _mixed(world)
+    devices = _Devices(world)
+
+    def _unreadable() -> None:
+        devices.read_error = RuntimeError("unreadable")
+
+    devices.during["set_members", "airplay_s"] = _unreadable
+    devices.failing["set_members", "airplay_s"] = asyncio.CancelledError()
+    join = asyncio.create_task(_join(devices, "s", ("w",)))
+    await asyncio.wait([join])
+
+    assert join.cancelled()
+    devices.logger.exception.assert_called_once()
 
 
 # -- the hand-over of the leader's output --
@@ -771,7 +845,7 @@ async def test_a_takeover_is_aborted_once_by_anything_that_fails_after_the_hook(
 
     The join fails on a device call that raises, on a read of the state that raises after a
     device call, or on a refusal; the same error reaches the caller, and nothing is called after
-    the failure but the abort.
+    the failure but the abort, once a failed join call gave the member its active output back.
     """
     world = _World()
     if ending == "refused":
@@ -811,6 +885,7 @@ async def test_a_takeover_is_aborted_once_by_anything_that_fails_after_the_hook(
         ("takeover", protocol_id),
         ("set_output", "w", "airplay_w"),
         _joins(protocol_id, "airplay_w"),
+        *([("clear_output", "w")] if ending == "call_fails" else []),
         ("takeover_aborted", protocol_id, "token"),
     ]
 

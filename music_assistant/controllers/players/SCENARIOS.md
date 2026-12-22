@@ -1725,6 +1725,17 @@ Sendspin the same way when it starts.
   - `test_grouping.py::test_members_that_all_group_natively_stay_on_the_leaders_own_protocol`
   - `test_grouping.py::test_a_sync_group_plays_its_speakers_over_the_protocol_one_of_them_needs`
 
+### GROUP-88 · A speaker the protocol group does not take keeps its active output
+
+Kitchen, a Sonos speaker, plays with Patio over Sendspin. The user adds Den, a Chromecast that
+joins through the Sendspin bridge on it. Den's Cast app never reports ready, so Kitchen's Sendspin
+group lets Den go and the change fails with that error. Kitchen plays on with Patio, Den is synced
+to nothing, and Den's active output is what it was before, not its Sendspin bridge.
+
+- End-to-end: **possible with** a Sonos speaker with Sendspin, a Sendspin client, and a Cast device
+  whose Sendspin app does not start.
+- Proven by: `test_grouping.py::test_a_cast_speaker_a_sendspin_group_drops_keeps_its_active_output`
+
 ### GROUP-10 · A playing leader moves to the protocol a new member needs
 
 Lounge plays through its own protocol. The user adds Study, which can only follow over AirPlay:

@@ -1823,8 +1823,12 @@ async def test_a_sync_group_whose_members_can_not_group_plays_on_its_first_membe
     await _stop(scenario, group_id)
 
 
-def _refuse_members(speaker: FakeProtocol) -> None:
-    """Let a speaker refuse every member it is asked to add, as one asked to lead a stereo pair."""
+def _refuse_members(speaker: FakeProtocol, message: str | None = None) -> None:
+    """
+    Let a speaker refuse every member it is asked to add, taking none of them.
+
+    :param message: The error it refuses with; by default that of one asked to lead a stereo pair.
+    """
     set_members = speaker.set_members
 
     async def _set_members(
@@ -1832,11 +1836,76 @@ def _refuse_members(speaker: FakeProtocol) -> None:
         player_ids_to_remove: list[str] | None = None,
     ) -> None:
         if player_ids_to_add:
-            msg = f"Cannot add a member to {speaker.name}"
-            raise PlayerCommandFailed(msg)
+            raise PlayerCommandFailed(message or f"Cannot add a member to {speaker.name}")
         await set_members(player_ids_to_remove=player_ids_to_remove)
 
     speaker.set_members = _set_members  # type: ignore[method-assign]
+
+
+async def test_a_cast_speaker_a_sendspin_group_drops_keeps_its_active_output(
+    scenario: Scenario,
+) -> None:
+    """
+    A Cast speaker whose Sendspin app never comes up keeps its active output.
+
+    Kitchen, a Sonos speaker, plays with Patio over Sendspin when Den, a Chromecast, is added
+    through the Sendspin bridge that rides on it. Den's Cast app never reports ready, so
+    Kitchen's Sendspin group lets Den go and the join fails, as Sendspin does. Kitchen plays on
+    with Patio, and Den is not left on its Sendspin bridge, also after Kitchen reports again.
+    """
+    _, (kitchen,) = await _speakers(scenario, "Kitchen")
+    sendspin = await scenario.add_provider("sendspin")
+    chromecast = await scenario.add_provider("chromecast")
+    can_group_with = {sendspin.instance_id}
+    kitchen_sendspin = sendspin.protocol(
+        "sendspin_kitchen",
+        "Kitchen",
+        role="audio",
+        identifiers=_device(10),
+        supported_features=set(GROUPING),
+        can_group_with=can_group_with,
+    )
+    patio = sendspin.protocol(
+        "sendspin_patio",
+        "Patio",
+        identifiers=_device(14),
+        supported_features=set(GROUPING),
+        can_group_with=can_group_with,
+    )
+    den = chromecast.protocol("cast_den", "Den", identifiers=_device(51))
+    den_bridge = sendspin.protocol(
+        "sendspin_bridge_den",
+        "Den",
+        role="audio",
+        underlying_protocol_id="cast_den",
+        supported_features=set(GROUPING),
+        can_group_with=can_group_with,
+    )
+    for protocol in (kitchen_sendspin, patio, den, den_bridge):
+        await scenario.register(protocol)
+    await scenario.idle()
+    kitchen_id, patio_id = _player_id(scenario, kitchen), _player_id(scenario, patio)
+    den_id = _player_id(scenario, den)
+    await scenario.mass.players.cmd_set_members(kitchen_id, player_ids_to_add=[patio_id])
+    await scenario.play(kitchen_id)
+    before = _active_output(scenario, den_id)
+    _refuse_members(kitchen_sendspin, "Cast app on Den did not report ready within 30s")
+
+    with pytest.raises(PlayerCommandFailed, match="did not report ready"):
+        await scenario.mass.players.cmd_set_members(kitchen_id, player_ids_to_add=[den_id])
+    await scenario.idle()
+
+    after = _active_output(scenario, den_id)
+    await scenario.report(
+        kitchen_sendspin, elapsed_time=12, elapsed_time_last_updated=scenario.wall_time()
+    )
+    await scenario.idle()
+    assert _grouping_commands(kitchen_sendspin) == [("set_members", ["sendspin_patio"], None)]
+    assert _state(scenario, kitchen_id).group_members == [kitchen_id, patio_id]
+    assert _state(scenario, kitchen_id).playback_state == PlaybackState.PLAYING
+    assert _active_output(scenario, kitchen_id) == "sendspin_kitchen"
+    assert _state(scenario, den_id).synced_to is None
+    assert after == _active_output(scenario, den_id) == before
 
 
 async def _play_on_queue(scenario: Scenario, player_id: str) -> None:
