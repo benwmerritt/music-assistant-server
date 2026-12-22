@@ -3990,6 +3990,44 @@ class TestFormWaitsForLeaderUnsynced:
 class TestFormReconcilesIncompatibleMembers:
     """The form checks the tracked members against the settled leader."""
 
+    @pytest.mark.parametrize("dynamic", [False, True])
+    @pytest.mark.parametrize("others", [[], ["second", "third"]], ids=["alone", "with_others"])
+    async def test_form_keeps_a_member_that_just_stopped_leading_an_airplay_group(
+        self, monkeypatch: pytest.MonkeyPatch, dynamic: bool, others: list[str]
+    ) -> None:
+        """
+        A member that just let its AirPlay group go joins, though the leader's list lacks it.
+
+        The leader's list still leaves that member out, as one that leads a playing group, until
+        the players recalculate it a while later.
+        """
+        players = _real_controller(monkeypatch)
+        mass = cast("MagicMock", players.mass)
+        members = ["leader", *others, "former"]
+        sgp = _make_sync_group(mass, dynamic=dynamic, members=members)
+        leader = _make_member(mass, "leader")
+        for member_id in others:
+            _make_member(mass, member_id)
+        former = _make_member(mass, "former", audio=["airplay"], active_output="airplay")
+        _make_member(mass, "speaker", None, audio=["airplay"])
+        airplay = _protocol(former, "airplay")
+        airplay._attr_group_members = ["airplay_former", "airplay_speaker"]
+        airplay._attr_playback_state = PlaybackState.PLAYING
+        former.refresh_state()
+        _protocol(leader, "sonos")._attr_can_group_with = {f"sonos_{x}" for x in members[1:]}
+        leader.refresh_state()
+        assert leader.can_group_with == set(others)
+
+        airplay._attr_group_members = []
+        airplay._attr_playback_state = PlaybackState.IDLE
+        former.set_active_output_protocol(None)
+        sgp._attr_group_members = list(members)
+        sgp.sync_leader = leader
+        await sgp._form_syncgroup()
+
+        assert sgp._attr_group_members == members
+        assert set(_protocol(leader, "sonos").group_members) == {f"sonos_{x}" for x in members}
+
     async def test_form_drops_member_leader_cannot_group_with(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -3998,9 +4036,10 @@ class TestFormReconcilesIncompatibleMembers:
         sgp = _make_sync_group(mass)
         sgp.logger = logging.getLogger("test.sync_group")
         leader = _make_member(mass, "leader")
-        leader.state.can_group_with = {"m2"}
         _make_member(mass, "m2")
         _make_member(mass, "x", None, audio=["airplay"])
+        _protocol(leader, "sonos")._attr_can_group_with = {"sonos_m2"}
+        leader.refresh_state()
         sgp.sync_leader = leader
         sgp._attr_group_members = ["leader", "m2", "x"]
 
@@ -4055,9 +4094,10 @@ class TestFormReconcilesIncompatibleMembers:
         mass = _make_mock_mass()
         sgp = _make_sync_group(mass)
         leader = _make_member(mass, "leader")
-        leader.state.group_members = UniqueList(["leader", "m2"])
         _make_member(mass, "m2")
         _make_member(mass, "m3")
+        _protocol(leader, "sonos")._attr_group_members = ["sonos_leader", "sonos_m2"]
+        leader.refresh_state()
         sgp.sync_leader = leader
         sgp._attr_group_members = ["leader", "m2", "m3"]
 
