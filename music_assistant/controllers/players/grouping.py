@@ -42,6 +42,7 @@ from music_assistant.controllers.players.grouping_plan import (
     OutputView,
     PlayerView,
     PrepareForPlayback,
+    ProtocolLeg,
     ProtocolView,
     QueueView,
     Refuse,
@@ -188,19 +189,7 @@ async def _join(run: _GroupRun, join: Join, *, new_content: bool) -> None:
         raise run.error(leg)
     handover: Handover | None = None
     if leg is not None:
-        # This runs before set_members because a member's own stream starts inside that
-        # call and the provider resolves the member's volume control as it starts: unless
-        # its player already points at this protocol, that resolution picks another
-        # interface of the same device (e.g. its cast side) over the one carrying the audio.
-        for index, member_protocol_id in enumerate(leg.add):
-            if (player_id := rules.member_output(member_protocol_id)) is not None:
-                await run.set_output(player_id, member_protocol_id)
-                if index + 1 < len(leg.add):
-                    rules = run.read()
-        await run.protocol(leg.protocol_id).set_members(
-            player_ids_to_add=list(leg.add) or None,
-            player_ids_to_remove=list(leg.remove) or None,
-        )
+        await _join_protocol(run, rules, leg)
         rules = run.read()
         run.clear_outputs(rules.leaving_outputs(leg.remove))
         if leg.add:
@@ -237,6 +226,66 @@ async def _join(run: _GroupRun, join: Join, *, new_content: bool) -> None:
         rules = run.read()
         if rules.holds_idle_output(rules.held_player(target_id)):
             run.clear_outputs([target_id])
+
+
+async def _join_protocol(run: _GroupRun, rules: GroupRules, leg: ProtocolLeg) -> None:
+    """
+    Point the joining members at the protocol and let the protocol group take them.
+
+    When that fails, a member the group did not take gets its previous active output back.
+
+    :param run: The run of the change.
+    :param rules: The decisions on the players before the join.
+    :param leg: The join of the protocol group.
+    """
+    previous_outputs: dict[str, str | None] = {}
+    try:
+        # This runs before set_members because a member's own stream starts inside that
+        # call and the provider resolves the member's volume control as it starts: unless
+        # its player already points at this protocol, that resolution picks another
+        # interface of the same device (e.g. its cast side) over the one carrying the audio.
+        for index, member_protocol_id in enumerate(leg.add):
+            if (player_id := rules.member_output(member_protocol_id)) is not None:
+                previous_output = rules.held_player(player_id).active_output
+                await run.set_output(player_id, member_protocol_id)
+                previous_outputs[player_id] = previous_output
+                if index + 1 < len(leg.add):
+                    rules = run.read()
+        await run.protocol(leg.protocol_id).set_members(
+            player_ids_to_add=list(leg.add) or None,
+            player_ids_to_remove=list(leg.remove) or None,
+        )
+    except BaseException:
+        if previous_outputs:
+            try:
+                _restore_outputs_not_taken(run, leg, previous_outputs)
+            except Exception:
+                run.players.logger.exception(
+                    "Could not restore the outputs of the members %s did not take",
+                    leg.protocol_id,
+                )
+        raise
+
+
+def _restore_outputs_not_taken(
+    run: _GroupRun, leg: ProtocolLeg, previous_outputs: dict[str, str | None]
+) -> None:
+    """
+    Give each member the protocol group did not take its previous active output back.
+
+    A member whose active output moved on from the protocol meanwhile keeps it.
+
+    :param run: The run of the change.
+    :param leg: The join of the protocol group.
+    :param previous_outputs: The active output of each member before it moved to the protocol.
+    """
+    rules = run.read()
+    group = rules.snapshot.held_protocol(leg.protocol_id)
+    taken = group.group_members if group else ()
+    not_taken = [member_id for member_id in leg.add if member_id not in taken]
+    for player_id in rules.leaving_outputs(not_taken):
+        if player_id in previous_outputs:
+            run.player(player_id).set_active_output_protocol(previous_outputs[player_id])
 
 
 async def _hand_over_old_protocol(

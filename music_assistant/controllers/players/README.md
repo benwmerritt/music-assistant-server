@@ -949,7 +949,8 @@ on, and checks the next member on the state after it.
 The join is one sequence of device calls (`_join`). With new content the takeover hook of the
 group's protocol runs first, and a failure later in the join aborts the takeover it opened. Then:
 - each joining member's output moves to the group's protocol, then that protocol's join call adds
-  and removes the members;
+  and removes the members; when that fails, a member the group did not take gets its previous
+  active output back, unless its active output moved on meanwhile;
 - the members that left drop their output, and the leader's output moves to the protocol;
 - the leader's native members that moved onto the protocol are released from its own protocol,
   which stops when the leader hands its output over;
