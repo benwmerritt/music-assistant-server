@@ -1578,7 +1578,7 @@ def test_player_output_plan_convolves_at_the_rate_of_the_stored_impulse_response
     convolution = next(
         index for index, param in enumerate(plan.filter_params) if isinstance(param, ComplexFilter)
     )
-    soxr = "aresample=resampler=soxr:precision=30"
+    soxr = "aresample=resampler=soxr:precision=30:cheby=1"
     assert plan.filter_params[convolution - 1] == f"{soxr}:osr=44100"
     assert plan.filter_params[convolution + 1] == f"{soxr}:osr=96000"
 

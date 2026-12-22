@@ -307,7 +307,7 @@ def filter_to_ffmpeg_params(  # noqa: C901, PLR0912
 def get_resampler_filter() -> str:
     """Return the aresample filter of the resampler the server converts sample rates with."""
     if get_global_cache_value(CACHE_ATTR_LIBSOXR_PRESENT):
-        return "aresample=resampler=soxr:precision=30"
+        return "aresample=resampler=soxr:precision=30:cheby=1"
     return "aresample=resampler=swr"
 
 

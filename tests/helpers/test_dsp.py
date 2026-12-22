@@ -36,7 +36,7 @@ from music_assistant.helpers.ffmpeg import get_ffmpeg_args, get_ffmpeg_resample_
 INPUT_FORMAT = AudioFormat(sample_rate=48000)
 MONO_INPUT_FORMAT = AudioFormat(sample_rate=48000, channels=1)
 IR_DIR = "/irs"
-SOXR = "aresample=resampler=soxr:precision=30"
+SOXR = "aresample=resampler=soxr:precision=30:cheby=1"
 
 
 @pytest.fixture

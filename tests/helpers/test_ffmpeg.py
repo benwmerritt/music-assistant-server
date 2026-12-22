@@ -12,6 +12,7 @@ from math import sqrt
 from pathlib import Path
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from music_assistant_models.dsp import ConvolutionFilter
 from music_assistant_models.enums import ContentType
@@ -19,7 +20,11 @@ from music_assistant_models.errors import AudioError
 from music_assistant_models.helpers import get_global_cache_value
 from music_assistant_models.media_items import AudioFormat
 
-from music_assistant.constants import MASS_USER_AGENT, VERBOSE_LOG_LEVEL
+from music_assistant.constants import (
+    CACHE_ATTR_LIBSOXR_PRESENT,
+    MASS_USER_AGENT,
+    VERBOSE_LOG_LEVEL,
+)
 from music_assistant.helpers.audio import build_concat_filelist, create_streaming_wave_header
 from music_assistant.helpers.dsp import (
     ComplexFilter,
@@ -800,6 +805,37 @@ async def _silence(seconds: int) -> AsyncGenerator[bytes]:
 
 async def _collect_chunks(stream: AsyncGenerator[bytes]) -> list[bytes]:
     return [chunk async for chunk in stream]
+
+
+@pytest.mark.parametrize(("input_rate", "output_rate"), [(48000, 44100), (44100, 48000)])
+async def test_a_sample_rate_change_keeps_high_tones_at_their_level(
+    input_rate: int, output_rate: int
+) -> None:
+    """Tones near the top of the audio band come out of a rate change at the level they went in."""
+    await check_ffmpeg_version()
+    if not get_global_cache_value(CACHE_ATTR_LIBSOXR_PRESENT):
+        pytest.skip("FFmpeg was built without libsoxr")
+
+    def tones(sample_rate: int) -> np.ndarray:
+        seconds = np.arange(sample_rate // 2)[:, None] / sample_rate
+        return 0.4 * np.sin(2 * np.pi * seconds * [997, 18000])
+
+    async def audio_input() -> AsyncGenerator[bytes]:
+        yield tones(input_rate).astype("<f4").tobytes()
+
+    def pcm_format(sample_rate: int) -> AudioFormat:
+        return AudioFormat(
+            content_type=ContentType.PCM_F32LE, sample_rate=sample_rate, bit_depth=32, channels=2
+        )
+
+    stream = get_ffmpeg_stream(audio_input(), pcm_format(input_rate), pcm_format(output_rate))
+    samples = np.frombuffer(b"".join(await _collect_chunks(stream)), dtype="<f4").reshape(-1, 2)
+
+    expected = tones(output_rate)
+    assert samples.shape == expected.shape
+    # leave out the filter's transients at the start and end of the finite signal
+    trim = output_rate // 100
+    np.testing.assert_allclose(samples[trim:-trim], expected[trim:-trim], rtol=0, atol=1e-6)
 
 
 @pytest.mark.parametrize("source_error", [RuntimeError("source failed"), BrokenPipeError()])
