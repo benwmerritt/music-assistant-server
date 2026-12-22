@@ -4057,9 +4057,10 @@ class TestFormReconcilesIncompatibleMembers:
         mass = _make_mock_mass()
         sgp = _make_sync_group(mass)
         leader = _make_member(mass, "leader")
-        leader.state.can_group_with = {"m2"}
         _make_member(mass, "m2")
         _make_member(mass, "off", available=False)
+        _protocol(leader, "sonos")._attr_can_group_with = {"sonos_m2"}
+        leader.refresh_state()
         sgp.sync_leader = leader
         sgp._attr_group_members = ["leader", "m2", "off"]
 

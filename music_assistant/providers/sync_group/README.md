@@ -119,7 +119,7 @@ Players can only be grouped if they support the same sync protocol. This is enfo
 
 1. **First member added**: The first member that lists players to group with becomes the reference
 2. **Subsequent members**: Are added when the reference and the member can group, which is when either of the two lists the other. `can_group_with` holds what a player can take as a member right now: it leaves out a player that leads a playing group, and a player that follows another one lists nothing, so its sync leader's list stands in for it
-3. **Incompatible players**: Silently skipped during group formation
+3. **Incompatible players**: Removed with a warning when the group forms. The leader's list is recalculated first, because the players update it a while after another player's grouping changed, so it can still leave out a member that just stopped leading a group of its own
 
 ### Compatible Protocol Examples
 

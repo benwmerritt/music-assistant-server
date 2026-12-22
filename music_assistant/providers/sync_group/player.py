@@ -1170,26 +1170,7 @@ class SyncGroupPlayer(PlayerProtocol):
                     # the group was dissolved or re-led while we waited —
                     # this form attempt is stale, abort
                     return None
-            # The leader is settled now, so its compatibility list is meaningful: drop the
-            # members it can not play in sync with (e.g. one that joined while the leader
-            # was still slaved and set_members had nothing to validate against). A leader
-            # that still reports an empty list tells us nothing, so leave the members be.
-            # The list only holds available players, so an offline member is missing from
-            # it for that reason alone and stays in the group until it is back.
-            if leader.can_group_with:
-                for member_id in list(self._attr_group_members):
-                    if member_id == leader.player_id or member_id in leader.can_group_with:
-                        continue
-                    member = self.mass.players.get_player(member_id)
-                    if member is None or not _is_online(member):
-                        continue
-                    self.logger.warning(
-                        "Removing %s from group %s: it can not be grouped with %s",
-                        member_id,
-                        self.display_name,
-                        leader.name,
-                    )
-                    self._attr_group_members.remove(member_id)
+            self._remove_incompatible_members(leader)
             handed_over = await self._take_over_from_other_groups()
             if self.sync_leader is not leader:
                 # the group was dissolved or re-led while another group let go of its players
@@ -1257,6 +1238,39 @@ class SyncGroupPlayer(PlayerProtocol):
                         await self._dissolve_syncgroup()
                     raise
             return None
+
+    def _remove_incompatible_members(self, leader: Player) -> None:
+        """
+        Remove the members the settled leader can not play in sync with.
+
+        :param leader: The leader the group forms around.
+        """
+        # A member can have joined while the leader was still slaved and set_members had
+        # nothing to validate against. A leader that still reports an empty list tells us
+        # nothing, so the members are left be. The list only holds available players, so an
+        # offline member is missing from it for that reason alone and stays until it is back.
+        # The players recalculate that list a while after a grouping change, so a member that
+        # just let a group of its own go can still be missing from it.
+        if any(
+            member_id != leader.player_id and member_id not in leader.can_group_with
+            for member_id in self._attr_group_members
+        ):
+            leader.refresh_state()
+        if not leader.can_group_with:
+            return
+        for member_id in list(self._attr_group_members):
+            if member_id == leader.player_id or member_id in leader.can_group_with:
+                continue
+            member = self.mass.players.get_player(member_id)
+            if member is None or not _is_online(member):
+                continue
+            self.logger.warning(
+                "Removing %s from group %s: it can not be grouped with %s",
+                member_id,
+                self.display_name,
+                leader.name,
+            )
+            self._attr_group_members.remove(member_id)
 
     @asynccontextmanager
     async def _await_leader_playback(self) -> AsyncIterator[None]:
